@@ -7,6 +7,8 @@ This package generates smooth, broadband multisine noise signals for simulation 
 - `MultisineNoise1D.m`: Core class that creates a sum of sine waves with configurable frequency, amplitude, and phase ranges, including reproducible randomization and output normalization.
 - `extra/MultisineSettingsManager.m`: Helper class to manage settings, initialize the generator, and plot signals. Useful for GUI-style workflows or quick host-side exploration.
 - `HapticTest.slx`: Simulink model that converts the generated signal into a perturbation force using the experiment kinematics and parameters; logs inputs/outputs for validation.
+- `data/`: Example CSV datasets containing recorded perturbation signals and references.
+- `explore_haptics_app.R`: R Shiny app for interactive loading, plotting, and analysis of the CSV data.
 
 ### How signal generation works (brief)
 1. Parameter generation
@@ -73,6 +75,42 @@ Notes:
 - **Robot configuration**: Assumes the robot is fixed at the center of the workspace (hardcoded in the model). Update the model constants/blocks if your hardware pose differs.
 - **Usage**: Open the model in Simulink, connect or feed the generated signal, and run to produce the corresponding force. The model records all relevant inputs and outputs for analysis.
 - **Applications**: Used to generate test datasets and to verify haptics code behavior against the expected force profile.
+
+## Data
+- Location: `data/`
+- Examples: `multisin gain 0.5.csv`, `multisin gain 1.csv`, `multisin gain 1.5.csv`, `multisin gain 1.8.csv`, `sin-per-channel-gain0_5.csv`, `sin-per-channel-gain1.csv`, `sin-per-channel-gain1_5.csv`.
+- Columns of interest:
+  - Time base: `trialTime` (seconds)
+  - Haptic inputs (measured): `Fx_R`, `Fy_R`, `Fx_L`, `Fy_L`
+  - References (motor inputs): `ref_RA`, `ref_RI`, `ref_LI`, `ref_LA`
+
+### Dataset notes
+- **Multisin datasets**
+  - 150 waves; frequencies \(f_i\) uniformly spaced in \([0.01,\,0.5]\) Hz
+  - Amplitudes \(A_i \in [0.5,\,1.0]\)
+  - Phases \(\varphi_i \in [0, 2\pi)\)
+  - During generation, individual components were toggled one-by-one in isolation, with runs starting/ending with all components enabled. This lets you inspect both the isolated component effects on output forces and the combined effect.
+  - Special case: `multisin gain 1.8.csv` contains only the "all components enabled" segment. This was included as an edge case reflecting the highest gain used for our heaviest participant (≈120 kg).
+- **Sin datasets** (`sin-per-channel-*`)
+  - Single sine wave per recording, amplitude \(A = 1\) before applying the file’s gain, frequency fixed at 0.5 Hz
+  - Only isolated components were recorded (no combined-signal segment), intended to show individual component behavior
+
+## R Shiny app (interactive analysis)
+- Script: `explore_haptics_app.R`
+- Features:
+  - Loads any CSV from `data/` and uses `trialTime` as the x-axis
+  - Plots haptic channels (`Fx_R`, `Fy_R`, `Fx_L`, `Fy_L`) and overlays reference channels (`ref_RA`, `ref_RI`, `ref_LI`, `ref_LA`)
+  - Interactive overlay plot with range slider + optional 4-panel subplot
+  - Time-range filtering, per-channel summary stats, and haptic-vs-ref correlation heatmap
+- Requirements (R packages): `shiny`, `data.table`, `plotly`, `dplyr`, `DT`
+- Run from the repository root in R:
+```r
+install.packages(c("shiny","data.table","plotly","dplyr","DT"))  # if not installed
+shiny::runApp('explore_haptics_app.R')
+```
+
+Note:
+- The interactive plots rename axes to match the Unity convention: displayed horizontal axis is labeled as Z (time), and vertical axes are labeled as X. Column names in the CSV remain as used in Simulink.
 
 ## API overview
 
