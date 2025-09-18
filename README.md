@@ -6,6 +6,7 @@ This package generates smooth, broadband multisine noise signals for simulation 
 - `GenerateMultisineNoise.m`: Entry-point function intended for a Simulink Function block. Manages a persistent generator instance and outputs the current signal sample(s).
 - `MultisineNoise1D.m`: Core class that creates a sum of sine waves with configurable frequency, amplitude, and phase ranges, including reproducible randomization and output normalization.
 - `extra/MultisineSettingsManager.m`: Helper class to manage settings, initialize the generator, and plot signals. Useful for GUI-style workflows or quick host-side exploration.
+- `HapticTest.slx`: Simulink model that converts the generated signal into a perturbation force using the experiment kinematics and parameters; logs inputs/outputs for validation.
 
 ### How signal generation works (brief)
 1. Parameter generation
@@ -65,6 +66,13 @@ y = GenerateMultisineNoise(t, reinit, phaseRange, freqRange, numWaves, ampRange,
 Notes:
 - The generator is persistent; it only re-draws waves when `reinitialize` is true or on the very first call.
 - Frequencies are linearly spaced by default. To randomize frequencies, call `initWaves(true)` programmatically (see class API below) or adjust the helper manager code accordingly.
+
+### HapticTest.slx (perturbation-force validation model)
+- **Purpose**: Generates the perturbation force by passing the multisine signal through the kinematics used in the experiment, enabling end-to-end testing of the haptics stack.
+- **Experiment parameters**: Uses the same kinematic/parameter settings as in the actual experiment.
+- **Robot configuration**: Assumes the robot is fixed at the center of the workspace (hardcoded in the model). Update the model constants/blocks if your hardware pose differs.
+- **Usage**: Open the model in Simulink, connect or feed the generated signal, and run to produce the corresponding force. The model records all relevant inputs and outputs for analysis.
+- **Applications**: Used to generate test datasets and to verify haptics code behavior against the expected force profile.
 
 ## API overview
 
