@@ -86,13 +86,13 @@ Notes:
 
 ### Dataset notes
 - **Multisin datasets**
-  - 150 waves; frequencies \(f_i\) uniformly spaced in \([0.01,\,0.5]\) Hz
-  - Amplitudes \(A_i \in [0.5,\,1.0]\)
-  - Phases \(\varphi_i \in [0, 2\pi)\)
+  - 150 waves; frequencies fi uniformly spaced in [0.01, 0.5] Hz
+  - Amplitudes Ai in [0.5, 1.0]
+  - Phases phi_i in [0, 2*pi)
   - During generation, individual components were toggled one-by-one in isolation, with runs starting/ending with all components enabled. This lets you inspect both the isolated component effects on output forces and the combined effect.
   - Special case: `multisin gain 1.8.csv` contains only the "all components enabled" segment. This was included as an edge case reflecting the highest gain used for our heaviest participant (≈120 kg).
 - **Sin datasets** (`sin-per-channel-*`)
-  - Single sine wave per recording, amplitude \(A = 1\) before applying the file’s gain, frequency fixed at 0.5 Hz
+  - Single sine wave per recording, amplitude A = 1 (before applying the file’s gain), frequency fixed at 0.5 Hz
   - Only isolated components were recorded (no combined-signal segment), intended to show individual component behavior
 
 ## R Shiny app (interactive analysis)
@@ -100,7 +100,7 @@ Notes:
 - Features:
   - Loads any CSV from `data/` and uses `trialTime` as the x-axis
   - Plots haptic channels (`Fx_R`, `Fy_R`, `Fx_L`, `Fy_L`) and overlays reference channels (`ref_RA`, `ref_RI`, `ref_LI`, `ref_LA`)
-  - Interactive overlay plot with range slider + optional 4-panel subplot
+  - Interactive overlay plot with range slider
   - Time-range filtering, per-channel summary stats, and haptic-vs-ref correlation heatmap
 - Requirements (R packages): `shiny`, `data.table`, `plotly`, `dplyr`, `DT`
 - Run from the repository root in R:

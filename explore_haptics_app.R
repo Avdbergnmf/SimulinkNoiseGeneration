@@ -22,6 +22,19 @@ DATA_DIR <- "data"
 HAPTIC_CHANNELS <- c("Fx_R","Fy_R","Fx_L","Fy_L")
 REFERENCE_CHANNELS <- c("ref_RA","ref_RI","ref_LI","ref_LA")
 
+# Display mapping to match Unity axes (Simulink Fx -> Unity Fz, Simulink Fy -> Unity Fx)
+HAPTIC_LABELS <- c(
+  Fx_R = "Fz_R",
+  Fy_R = "Fx_R",
+  Fx_L = "Fz_L",
+  Fy_L = "Fx_L"
+)
+label_haptic <- function(ch) {
+  if (!is.null(HAPTIC_LABELS[[ch]])) return(HAPTIC_LABELS[[ch]])
+  ch
+}
+HAPTIC_CHOICES <- setNames(HAPTIC_CHANNELS, sapply(HAPTIC_CHANNELS, label_haptic))
+
 # Local fallback for the infix default operator used below
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
@@ -36,24 +49,13 @@ ui <- fluidPage(
       selectInput("file", "CSV file", choices = character(0), width = "100%"),
       tags$hr(),
       checkboxGroupInput(
-        "haptic_sel", "Haptic channels", choices = HAPTIC_CHANNELS,
+        "haptic_sel", "Haptic channels", choices = HAPTIC_CHOICES,
         selected = HAPTIC_CHANNELS
       ),
       checkboxGroupInput(
         "ref_sel", "Reference channels", choices = REFERENCE_CHANNELS,
         selected = REFERENCE_CHANNELS
-      ),
-      checkboxInput("separate_panels", "Show 4-panel subplot", value = TRUE),
-      tags$hr(),
-      h4("Scaling"),
-      fluidRow(
-        column(6, numericInput("h_scale", "Haptic scale factor (-)", value = 1.0, min = 0, step = 0.1, width = "100%")),
-        column(6, numericInput("r_scale", "Ref scale factor (N)", value = 1.0, min = 0, step = 0.1, width = "100%"))
-      ),
-      helpText("Scales are applied to the displayed values only (left: -, right: N)."),
-      tags$hr(),
-      uiOutput("time_range_ui"),
-      helpText("Use the plot's range slider and the controls here to zoom and filter by time.")
+      )
     ),
     mainPanel(
       tabsetPanel(
@@ -61,18 +63,6 @@ ui <- fluidPage(
           "Overlay",
           br(),
           plotlyOutput("overlay_plot", height = 500)
-        ),
-        tabPanel(
-          "4-panel",
-          br(),
-          conditionalPanel(
-            condition = "input.separate_panels == true",
-            plotlyOutput("four_panel_plot", height = 800)
-          ),
-          conditionalPanel(
-            condition = "input.separate_panels == false",
-            div(style = "color:#888;", "Enable 'Show 4-panel subplot' in the sidebar to display.")
-          )
         ),
         tabPanel(
           "Stats",
@@ -132,43 +122,7 @@ server <- function(input, output, session) {
     dt
   })
 
-  observeEvent(read_selected(), {
-    dt <- read_selected()
-    req(nrow(dt) > 1)
-    tmin <- suppressWarnings(min(dt$trialTime, na.rm = TRUE))
-    tmax <- suppressWarnings(max(dt$trialTime, na.rm = TRUE))
-    # Estimate a reasonable step from median delta
-    med_dt <- suppressWarnings(stats::median(diff(dt$trialTime), na.rm = TRUE))
-    nice_step <- function(x) {
-      if (!is.finite(x) || x <= 0) return(NULL)
-      base <- 10 ^ floor(log10(x))
-      candidates <- base * c(1, 2, 5)
-      s <- candidates[which.min(abs(candidates - x))]
-      # round to 3 significant digits to avoid FP artifacts in labels
-      as.numeric(format(signif(s, 3), scientific = FALSE))
-    }
-    step <- nice_step(med_dt)
-    if (is.null(step)) step <- nice_step((tmax - tmin) / 100)
-    if (is.null(step)) step <- 1
-
-    # Round bounds to clean multiples of step to improve label readability
-    digits <- max(0, -floor(log10(step)))
-    digits <- min(digits, 4)
-    tmin_r <- round(floor(tmin / step) * step, digits = digits)
-    tmax_r <- round(ceiling(tmax / step) * step, digits = digits)
-    output$time_range_ui <- renderUI({
-      sliderInput("time_range", "Time range (s)", min = tmin_r, max = tmax_r,
-                  value = c(tmin_r, tmax_r), step = step, width = "100%",
-                  ticks = TRUE)
-    })
-  }, ignoreInit = TRUE)
-
-  data_filtered <- reactive({
-    dt <- read_selected()
-    if (!isTruthy(input$time_range) || length(input$time_range) != 2) return(dt)
-    rng <- input$time_range
-    dt[trialTime >= rng[1] & trialTime <= rng[2]]
-  })
+  data_filtered <- reactive({ read_selected() })
 
   output$overlay_plot <- renderPlotly({
     dt <- data_filtered()
@@ -178,15 +132,17 @@ server <- function(input, output, session) {
     r_sel <- intersect(input$ref_sel %||% character(0), names(dt))
     validate(need(length(h_sel) + length(r_sel) > 0, "Select at least one channel to plot."))
 
-    h_scale <- input$h_scale %||% 1
-    r_scale <- input$r_scale %||% 1
+    # With native plot controls, keep scales at 1 and rely on zooming/panning
+    h_scale <- 1
+    r_scale <- 1
 
     plt <- plot_ly(source = "overlay")
     # Haptic channels (- inputs)
     for (ch in h_sel) {
       yv <- dt[[ch]] * h_scale
-      plt <- add_lines(plt, x = dt$trialTime, y = yv, name = paste0(ch, " (-)"), hoverinfo = "text",
-                       text = paste0("t=", signif(dt$trialTime, 6), " s<br>", ch, "=", signif(yv, 6), " (-)"))
+      disp <- label_haptic(ch)
+      plt <- add_lines(plt, x = dt$trialTime, y = yv, name = paste0(disp, " (-)"), hoverinfo = "text",
+                       text = paste0("t=", signif(dt$trialTime, 6), " s<br>", disp, "=", signif(yv, 6), " (-)"))
     }
     # Reference channels (motor force outputs in N)
     for (ch in r_sel) {
@@ -206,39 +162,7 @@ server <- function(input, output, session) {
     plt
   })
 
-  output$four_panel_plot <- renderPlotly({
-    req(input$separate_panels)
-    dt <- data_filtered()
-    validate(need(nrow(dt) > 1, "Not enough data to plot."))
-    r_sel <- intersect(input$ref_sel %||% character(0), names(dt))
-    chans <- intersect(HAPTIC_CHANNELS, names(dt))
-    validate(need(length(chans) > 0, "No haptic channels found in data."))
-
-    h_scale <- input$h_scale %||% 1
-    r_scale <- input$r_scale %||% 1
-
-    make_panel <- function(signal_name) {
-      p <- plot_ly()
-      if (signal_name %in% names(dt)) {
-        yv <- dt[[signal_name]] * h_scale
-        p <- add_lines(p, x = dt$trialTime, y = yv, name = paste0(signal_name, " (-)"))
-      }
-      for (ch in r_sel) {
-        yv <- dt[[ch]] * r_scale
-        p <- add_lines(p, x = dt$trialTime, y = yv, name = paste0(ch, " (N)"), line = list(dash = "dot"), yaxis = "y2")
-      }
-      layout(
-        p,
-        xaxis = list(title = "Z axis (time, s)", automargin = TRUE),
-        yaxis = list(title = list(text = paste0("X axis: ", signal_name, " (- × ", h_scale, ")"), standoff = 10), automargin = TRUE),
-        yaxis2 = list(overlaying = "y", side = "right", title = list(text = paste0("X axis: refs (N × ", r_scale, ")"), standoff = 10), automargin = TRUE)
-      )
-    }
-
-    panels <- lapply(chans, make_panel)
-    subplot(panels, nrows = 2, shareX = TRUE, shareY = FALSE, titleX = TRUE, titleY = TRUE) %>%
-      layout(margin = list(l = 90, r = 130, t = 20, b = 60))
-  })
+  # 4-panel view removed per user request
 
   output$summary_table <- renderDT({
     dt <- data_filtered()
@@ -246,8 +170,11 @@ server <- function(input, output, session) {
     validate(need(length(cols) > 0, "No relevant channels found in data."))
     sum_dt <- lapply(cols, function(cn) {
       x <- dt[[cn]]
+      is_haptic <- cn %in% HAPTIC_CHANNELS
+      disp <- if (is_haptic) label_haptic(cn) else cn
+      label <- paste0(disp, if (is_haptic) " (-)" else " (N)")
       c(
-        channel = cn,
+        channel = label,
         n = sum(is.finite(x)),
         mean = mean(x, na.rm = TRUE),
         sd = stats::sd(x, na.rm = TRUE),
@@ -266,7 +193,8 @@ server <- function(input, output, session) {
     validate(need(length(chans) > 0 && length(refs) > 0, "Need both haptic and reference channels for correlation."))
 
     # Compute Pearson correlation matrix between haptics and refs
-    corr <- matrix(NA_real_, nrow = length(chans), ncol = length(refs), dimnames = list(chans, refs))
+    chans_disp <- sapply(chans, label_haptic)
+    corr <- matrix(NA_real_, nrow = length(chans), ncol = length(refs), dimnames = list(chans_disp, refs))
     for (i in seq_along(chans)) {
       for (j in seq_along(refs)) {
         x <- dt[[chans[i]]]
@@ -280,7 +208,7 @@ server <- function(input, output, session) {
     }
     plot_ly(x = colnames(corr), y = rownames(corr), z = corr, type = "heatmap",
             colorscale = "RdBu", reversescale = TRUE) %>%
-      layout(xaxis = list(title = "References"), yaxis = list(title = "Haptics"))
+      layout(xaxis = list(title = "References (N)"), yaxis = list(title = "Haptics (mapped: Fx→Fz, Fy→Fx)"))
   })
 }
 
