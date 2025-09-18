@@ -22,18 +22,34 @@ DATA_DIR <- "data"
 HAPTIC_CHANNELS <- c("Fx_R","Fy_R","Fx_L","Fy_L")
 REFERENCE_CHANNELS <- c("ref_RA","ref_RI","ref_LI","ref_LA")
 
-# Display mapping to match Unity axes (Simulink Fx -> Unity Fz, Simulink Fy -> Unity Fx)
+# Display labels for friendlier names
 HAPTIC_LABELS <- c(
-  Fx_R = "Fz_R",
-  Fy_R = "Fx_R",
-  Fx_L = "Fz_L",
-  Fy_L = "Fx_L"
+  Fx_R = "Fx Right",
+  Fy_R = "Fy Right",
+  Fx_L = "Fx Left",
+  Fy_L = "Fy Left"
 )
 label_haptic <- function(ch) {
   if (!is.null(HAPTIC_LABELS[[ch]])) return(HAPTIC_LABELS[[ch]])
   ch
 }
 HAPTIC_CHOICES <- setNames(HAPTIC_CHANNELS, sapply(HAPTIC_CHANNELS, label_haptic))
+REFERENCE_LABELS <- c(
+  ref_RI = "Right Inner",
+  ref_RA = "Right Outer",
+  ref_LI = "Left Inner",
+  ref_LA = "Left Outer"
+)
+label_ref <- function(ch) {
+  if (!is.null(REFERENCE_LABELS[[ch]])) return(REFERENCE_LABELS[[ch]])
+  ch
+}
+REFERENCE_CHOICES <- setNames(REFERENCE_CHANNELS, sapply(REFERENCE_CHANNELS, label_ref))
+RELATION_TYPES <- c(
+  "Linear (y ~ x)" = "linear",
+  "Quadratic (y ~ x + x^2)" = "quadratic",
+  "Cubic (y ~ x + x^2 + x^3)" = "cubic"
+)
 
 # Local fallback for the infix default operator used below
 `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -53,9 +69,14 @@ ui <- fluidPage(
         selected = HAPTIC_CHANNELS
       ),
       checkboxGroupInput(
-        "ref_sel", "Reference channels", choices = REFERENCE_CHANNELS,
+        "ref_sel", "Reference channels", choices = REFERENCE_CHOICES,
         selected = REFERENCE_CHANNELS
-      )
+      ),
+      tags$hr(),
+      h4("Stats filtering"),
+      actionButton("apply_stats_filter", "Apply current time selection to Stats"),
+      br(),
+      textOutput("stats_last_updated")
     ),
     mainPanel(
       tabsetPanel(
@@ -63,6 +84,20 @@ ui <- fluidPage(
           "Overlay",
           br(),
           plotlyOutput("overlay_plot", height = 500)
+        ),
+        tabPanel(
+          "Relation",
+          br(),
+          fluidRow(
+            column(4,
+                   uiOutput("rel_controls")
+            ),
+            column(8,
+                   plotlyOutput("rel_plot", height = 480),
+                   br(),
+                   verbatimTextOutput("rel_summary")
+            )
+          )
         ),
         tabPanel(
           "Stats",
@@ -122,10 +157,129 @@ server <- function(input, output, session) {
     dt
   })
 
-  data_filtered <- reactive({ read_selected() })
+  # Extract time bounds from plotly relayout events (range slider/zoom)
+  extract_bounds <- function(ed) {
+    if (is.null(ed)) return(NULL)
+    if (!is.null(ed[["xaxis.autorange"]]) && isTRUE(ed[["xaxis.autorange"]])) return(NULL)
+    if (!is.null(ed[["xaxis.range[0]"]]) && !is.null(ed[["xaxis.range[1]"]])) {
+      return(c(ed[["xaxis.range[0]"]], ed[["xaxis.range[1]"]]))
+    }
+    if (!is.null(ed[["xaxis.range"]]) && length(ed[["xaxis.range"]]) == 2) {
+      return(as.numeric(ed[["xaxis.range"]]))
+    }
+    if (!is.null(ed[["x.range[0]"]]) && !is.null(ed[["x.range[1]"]])) {
+      return(c(ed[["x.range[0]"]], ed[["x.range[1]"]]))
+    }
+    NULL
+  }
+
+  stats_bounds <- reactiveVal(NULL)
+
+  observeEvent(input$apply_stats_filter, {
+    ed <- plotly::event_data("plotly_relayout", source = "overlay")
+    stats_bounds(extract_bounds(ed))
+  }, ignoreInit = TRUE)
+
+  data_filtered <- reactive({
+    dt <- read_selected()
+    rng <- stats_bounds()
+    if (!is.null(rng) && is.finite(rng[1]) && is.finite(rng[2])) {
+      lo <- min(rng)
+      hi <- max(rng)
+      dt <- dt[trialTime >= lo & trialTime <= hi]
+    }
+    dt
+  })
+
+  output$stats_last_updated <- renderText({
+    rng <- stats_bounds()
+    if (is.null(rng)) return("Last applied: none")
+    paste0("Last applied: ", format(Sys.time(), "%H:%M:%S"))
+  })
+
+  # ----- Relation tab controls and logic -----
+  output$rel_controls <- renderUI({
+    dt <- read_selected()
+    cols <- names(dt)
+    # Build choices with mapped labels for haptics and units
+    make_label <- function(cn) {
+      if (cn %in% HAPTIC_CHANNELS) paste0(label_haptic(cn), " (-)") else if (cn %in% REFERENCE_CHANNELS) paste0(label_ref(cn), " (N)") else cn
+    }
+    present_h <- intersect(HAPTIC_CHANNELS, cols)
+    present_r <- intersect(REFERENCE_CHANNELS, cols)
+    present <- c(present_h, present_r)
+    choices <- setNames(present, sapply(present, make_label))
+    default_x <- dplyr::first(present_h %||% present)
+    default_y <- dplyr::first(present_r %||% rev(present))
+    tagList(
+      selectInput("rel_x", "X variable", choices = choices, selected = default_x, width = "100%"),
+      selectInput("rel_y", "Y variable", choices = choices, selected = default_y, width = "100%"),
+      selectInput("rel_type", "Model type", choices = RELATION_TYPES, selected = "linear", width = "100%")
+    )
+  })
+
+  fit_result <- reactive({
+    dt <- data_filtered()
+    req(nrow(dt) > 2, input$rel_x, input$rel_y, input$rel_type)
+    x <- dt[[input$rel_x]]
+    y <- dt[[input$rel_y]]
+    ok <- is.finite(x) & is.finite(y)
+    x <- x[ok]; y <- y[ok]
+    validate(need(length(x) > 2, "Not enough finite points to fit."))
+
+    df <- data.frame(x = x, y = y)
+    if (input$rel_type == "linear") {
+      mdl <- lm(y ~ x, data = df)
+      xgrid <- seq(min(x), max(x), length.out = 200)
+      pred <- predict(mdl, newdata = data.frame(x = xgrid))
+      formula_txt <- sprintf("y = %.4g + %.4g x", coef(mdl)[1], coef(mdl)[2])
+    } else if (input$rel_type == "quadratic") {
+      mdl <- lm(y ~ x + I(x^2), data = df)
+      xgrid <- seq(min(x), max(x), length.out = 200)
+      pred <- predict(mdl, newdata = data.frame(x = xgrid))
+      b <- coef(mdl)
+      formula_txt <- sprintf("y = %.4g + %.4g x + %.4g x^2", b[1], b[2], b[3])
+    } else {
+      mdl <- lm(y ~ x + I(x^2) + I(x^3), data = df)
+      xgrid <- seq(min(x), max(x), length.out = 200)
+      pred <- predict(mdl, newdata = data.frame(x = xgrid))
+      b <- coef(mdl)
+      formula_txt <- sprintf("y = %.4g + %.4g x + %.4g x^2 + %.4g x^3", b[1], b[2], b[3], b[4])
+    }
+    list(
+      x = x, y = y, xgrid = xgrid, ygrid = pred, model = mdl, formula = formula_txt
+    )
+  })
+
+  output$rel_plot <- renderPlotly({
+    fr <- fit_result()
+    req(fr)
+    xlab <- if (input$rel_x %in% HAPTIC_CHANNELS) paste0("X axis: ", label_haptic(input$rel_x), " (-)") else paste0("X axis: ", label_ref(input$rel_x), " (N)")
+    ylab <- if (input$rel_y %in% HAPTIC_CHANNELS) paste0("X axis: ", label_haptic(input$rel_y), " (-)") else paste0("X axis: ", label_ref(input$rel_y), " (N)")
+    plt <- plot_ly()
+    plt <- add_markers(plt, x = fr$x, y = fr$y, name = "data", marker = list(size = 6), hoverinfo = "text",
+                       text = paste0("x=", signif(fr$x, 6), ", y=", signif(fr$y, 6)))
+    plt <- add_lines(plt, x = fr$xgrid, y = fr$ygrid, name = paste0("fit (", input$rel_type, ")"))
+    layout(plt,
+           xaxis = list(title = xlab, automargin = TRUE),
+           yaxis = list(title = ylab, automargin = TRUE),
+           margin = list(l = 90, r = 40, t = 20, b = 60))
+  })
+
+  output$rel_summary <- renderText({
+    fr <- fit_result()
+    req(fr)
+    s <- summary(fr$model)
+    paste0(
+      fr$formula, "\n",
+      "R^2 = ", signif(s$r.squared, 6), ", adj R^2 = ", signif(s$adj.r.squared, 6), "\n",
+      "n = ", length(fr$x)
+    )
+  })
 
   output$overlay_plot <- renderPlotly({
-    dt <- data_filtered()
+    # Use the full dataset for visualization; filtering applies only to Stats/Relation
+    dt <- read_selected()
     validate(need(nrow(dt) > 1, "Not enough data to plot."))
 
     h_sel <- intersect(input$haptic_sel %||% character(0), names(dt))
@@ -147,13 +301,13 @@ server <- function(input, output, session) {
     # Reference channels (motor force outputs in N)
     for (ch in r_sel) {
       yv <- dt[[ch]] * r_scale
-      plt <- add_lines(plt, x = dt$trialTime, y = yv, name = paste0(ch, " (N)"), hoverinfo = "text",
+      plt <- add_lines(plt, x = dt$trialTime, y = yv, name = paste0(label_ref(ch), " (N)"), hoverinfo = "text",
                        line = list(dash = "dot"), yaxis = "y2",
-                       text = paste0("t=", signif(dt$trialTime, 6), " s<br>", ch, "=", signif(yv, 6), " N"))
+                       text = paste0("t=", signif(dt$trialTime, 6), " s<br>", label_ref(ch), "=", signif(yv, 6), " N"))
     }
     plt <- layout(
       plt,
-      xaxis = list(title = "Z axis (time, s)", rangeslider = list(visible = TRUE), automargin = TRUE),
+      xaxis = list(title = "Z axis (time, s)", rangeslider = list(visible = TRUE), automargin = TRUE, fixedrange = FALSE),
       yaxis = list(title = list(text = paste0("X axis: Force signal input (-) × ", h_scale), standoff = 10), automargin = TRUE),
       yaxis2 = list(overlaying = "y", side = "right", title = list(text = paste0("X axis: Motor force output (N) × ", r_scale), standoff = 10), automargin = TRUE),
       legend = list(orientation = "h", x = 0, y = 1.1),
@@ -171,7 +325,7 @@ server <- function(input, output, session) {
     sum_dt <- lapply(cols, function(cn) {
       x <- dt[[cn]]
       is_haptic <- cn %in% HAPTIC_CHANNELS
-      disp <- if (is_haptic) label_haptic(cn) else cn
+      disp <- if (is_haptic) label_haptic(cn) else label_ref(cn)
       label <- paste0(disp, if (is_haptic) " (-)" else " (N)")
       c(
         channel = label,
@@ -206,7 +360,7 @@ server <- function(input, output, session) {
         }
       }
     }
-    plot_ly(x = colnames(corr), y = rownames(corr), z = corr, type = "heatmap",
+    plot_ly(x = sapply(colnames(corr), label_ref), y = rownames(corr), z = corr, type = "heatmap",
             colorscale = "RdBu", reversescale = TRUE) %>%
       layout(xaxis = list(title = "References (N)"), yaxis = list(title = "Haptics (mapped: Fx→Fz, Fy→Fx)"))
   })

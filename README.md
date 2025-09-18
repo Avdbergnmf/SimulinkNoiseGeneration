@@ -95,6 +95,12 @@ Notes:
   - Single sine wave per recording, amplitude A = 1 (before applying the file’s gain), frequency fixed at 0.5 Hz
   - Only isolated components were recorded (no combined-signal segment), intended to show individual component behavior
 
+- **Real participant dataset**
+  - `trial_7_lokodata.csv`: full-trial recording (600 s) from one participant
+  - Participant mass: 72 kg → gain = 0.015 × 72 ≈ 1.08
+  - This file is large and may make the UI feel slower. Use the overlay plot’s time range slider to focus on segments, then click “Apply current time selection to Stats” to analyze the subset.
+  - Included to improve reproducibility and provide a real-world reference alongside the synthetic multisin/sine datasets
+
 ## R Shiny app (interactive analysis)
 - Script: `explore_haptics_app.R`
 - Features:
